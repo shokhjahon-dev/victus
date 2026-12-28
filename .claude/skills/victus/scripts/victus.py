@@ -33,6 +33,9 @@ DEFAULTS = {
     "silence_pad": 0.15,       # gap boshi/oxirida qoldiriladigan nafas
     "normalize_audio": True,
     "title_seconds": 3,
+    "auto_subs": True,         # Whisper bilan avtomatik subtitr
+    "whisper_model": "small",  # tiny | base | small | medium | large-v3
+    "subs_lang": "auto",       # auto yoki til kodi: uz, ru, en ...
     "crf": 20,                 # sifat: kichik son = yuqori sifat, katta fayl
     "preset": "medium",
     "audio_bitrate": "160k",
@@ -246,6 +249,93 @@ def keep_segments(info, cfg, runner):
     return keeps
 
 
+# ───────────────────────── whisper ─────────────────────────
+
+_MODEL = {}
+
+
+def transcribe(info, cfg, lang):
+    """Manba vaqtida (start, end, so'z) ro'yxati va aniqlangan tilni qaytaradi."""
+    import numpy as np
+    from faster_whisper import WhisperModel
+    raw = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", str(info["path"]), "-vn",
+         "-f", "f32le", "-ac", "1", "-ar", "16000", "-"], capture_output=True)
+    if raw.returncode != 0:
+        raise RuntimeError(raw.stderr.decode(errors="replace")[-200:])
+    audio = np.frombuffer(raw.stdout, np.float32)
+    name = cfg["whisper_model"]
+    if name not in _MODEL:
+        _MODEL[name] = WhisperModel(name, device="cpu", compute_type="int8")
+    segments, meta = _MODEL[name].transcribe(
+        audio, language=None if lang == "auto" else lang,
+        word_timestamps=True, vad_filter=True)
+    words = [(w.start, w.end, w.word.strip()) for s in segments for w in (s.words or []) if w.word.strip()]
+    return words, meta.language
+
+
+def remap(t, keep):
+    """Manba vaqtini jimlik kesilgandan keyingi vaqtga o'tkazadi."""
+    if not keep:
+        return t
+    acc = 0.0
+    for a, b in keep:
+        if t < a:
+            return acc
+        if t <= b:
+            return acc + t - a
+        acc += b - a
+    return acc
+
+
+def srt_time(t):
+    ms = int(round(max(0.0, t) * 1000))
+    h, ms = divmod(ms, 3600000)
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+
+
+def make_cues(words, max_chars):
+    cues, cur = [], None
+    for st, en, w in words:
+        if cur and (len(cur[2]) + 1 + len(w) > max_chars or st - cur[1] > 0.8
+                    or en - cur[0] > 5 or cur[2][-1] in ".?!"):
+            cues.append(cur)
+            cur = None
+        cur = [st, en, w] if cur is None else [cur[0], en, cur[2] + " " + w]
+    if cur:
+        cues.append(cur)
+    for i, c in enumerate(cues):
+        c[1] = max(c[1], c[0] + 0.4)
+        if i + 1 < len(cues):
+            c[1] = min(c[1], cues[i + 1][0])
+    return [c for c in cues if c[1] > c[0]]
+
+
+def auto_subtitles(infos, segs, cfg, plan, lang, srt_path):
+    """Hamma manbani transkripsiya qilib, tayyor video vaqtiga mos .srt yozadi."""
+    words, offset, langs = [], 0.0, []
+    for info, keep in zip(infos, segs):
+        dur = sum(b - a for a, b in keep) if keep else info["dur"]
+        if info["audio"]:
+            found, detected = transcribe(info, cfg, lang)
+            langs.append(detected)
+            for st, en, w in found:
+                mid = (st + en) / 2
+                if keep and not any(a <= mid <= b for a, b in keep):
+                    continue
+                words.append((offset + remap(st, keep), offset + remap(en, keep), w))
+        offset += dur
+    cues = make_cues(words, 22 if plan["format"] == "9x16" else 42)
+    if not cues:
+        return 0, (langs[0] if langs else "?")
+    srt_path.write_text("".join(
+        f"{i}\n{srt_time(a)} --> {srt_time(b)}\n{text}\n\n" for i, (a, b, text) in enumerate(cues, 1)),
+        encoding="utf-8")
+    return len(cues), langs[0]
+
+
 def esc_path(p):
     """ffmpeg filter ichidagi (bittalik qo'shtirnoqdagi) fayl yo'li uchun qochirish."""
     return str(p).replace("\\", "/").replace(":", "\\:").replace("'", "'\\\\\\''")
@@ -325,6 +415,9 @@ def cmd_run(args):
         cfg["cut_silence"] = False
     if args.out:
         cfg["out_dir"] = args.out
+    if args.no_subs:
+        cfg["auto_subs"] = False
+    lang = args.lang or cfg["subs_lang"]
 
     files = collect_inputs(args.inputs)
     infos = [probe(f) for f in files]
@@ -349,8 +442,26 @@ def cmd_run(args):
                 die(f"Subtitr fayli topilmadi: {src}")
             subs = tmp / ("subs" + src.suffix.lower())
             shutil.copyfile(src, subs)
+        auto_note, sub_info = None, None
+        if not subs and cfg["auto_subs"] and any(i["audio"] for i in infos):
+            srt_out = out.with_suffix(".srt")
+            try:
+                count, found_lang = auto_subtitles(infos, segs, cfg, plan, lang, srt_out)
+                if count:
+                    subs = tmp / "subs.srt"
+                    shutil.copyfile(srt_out, subs)
+                    sub_info = (count, found_lang, srt_out)
+                else:
+                    auto_note = "avtomatik subtitr: nutq topilmadi"
+            except ImportError:
+                auto_note = ("avtomatik subtitr o'tkazib yuborildi: faster-whisper o'rnatilmagan "
+                             "(pip install faster-whisper)")
+            except Exception as e:  # model yuklanmadi, tarmoq yo'q va h.k.
+                auto_note = f"avtomatik subtitr ishlamadi: {str(e)[:160]}"
         graph, notes = build_filter(infos, segs, plan, cfg, caps, title_file,
                                     find_font() if title_file else None, subs)
+        if auto_note:
+            notes.append(auto_note)
         cmd = ["ffmpeg", "-hide_banner", "-nostats", "-y"]
         for f in files:
             cmd += ["-i", str(f)]
@@ -374,7 +485,9 @@ def cmd_run(args):
     print(f"  format:    {plan['format']}  {res['w']}x{res['h']}  {plan['fps']:g} fps  {size_mb:.1f} MB")
     print(f"  manba:     {len(infos)} ta fayl, jami {fmt_t(src_total)}")
     print(f"  natija:    {fmt_t(res['dur'])}" + (f"  (jimlik kesildi: {fmt_t(cut)})" if cut else "  (kesiladigan jimlik topilmadi)" if cfg["cut_silence"] else ""))
-    extras = [x for x, on in (("sarlavha", args.title), ("subtitr", args.subs),
+    if sub_info:
+        print(f"  subtitr:   avtomatik, til: {sub_info[1]}, {sub_info[0]} qator -> {sub_info[2].name}")
+    extras = [x for x, on in (("sarlavha", args.title), ("subtitr (fayldan)", args.subs),
                               ("ovoz tekislandi", cfg["normalize_audio"] and any(i["audio"] for i in infos))) if on]
     if extras:
         print(f"  qo'shimcha: {', '.join(extras)}")
@@ -386,7 +499,7 @@ def cmd_run(args):
         "time": datetime.datetime.now().isoformat(timespec="seconds"),
         "inputs": [f.name for f in files], "output": str(shown), "format": plan["format"],
         "source_sec": round(src_total, 1), "result_sec": round(res["dur"], 1),
-        "cut_sec": round(cut, 1), "title": bool(args.title), "subs": bool(args.subs),
+        "cut_sec": round(cut, 1), "title": bool(args.title), "subs": bool(args.subs or sub_info),
     })
     hint = observer_hint()
     if hint:
@@ -492,6 +605,8 @@ def main():
     r.add_argument("--title", help="boshida ko'rinadigan sarlavha matni")
     r.add_argument("--subs", help="videoga yoziladigan .srt yoki .ass fayl")
     r.add_argument("--no-silence", action="store_true", help="jimlikni kesmaslik")
+    r.add_argument("--no-subs", action="store_true", help="avtomatik subtitr qo'ymaslik")
+    r.add_argument("--lang", help="nutq tili kodi (uz, ru, en ...); berilmasa o'zi aniqlaydi")
     r.add_argument("--out", help="natija papkasi")
     r.set_defaults(fn=cmd_run)
 

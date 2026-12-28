@@ -1,6 +1,6 @@
 ---
 name: victus
-description: Avtomatik video montaj. Foydalanuvchi video fayl yoki video papkasini berganida (.mp4, .mov, .mkv, .webm, .avi, .m4v va h.k.) shu skilldan foydalaning, hatto u hech narsa so'ramagan yoki faqat fayl yo'lini yozgan bo'lsa ham. "Montaj qil", "videoni kes", "videolarni ula", "reels qil", "jim joylarni olib tashla", "subtitr qo'y", "sarlavha qo'sh", "edit this video", "cut the video", "смонтируй видео" kabi so'rovlarda ham ishlating. Bitta buyruq jimlikni kesadi, bo'laklarni ulaydi, ovozni tekislaydi, formatni tanlaydi va tayyor mp4 chiqaradi.
+description: Avtomatik video montaj. Foydalanuvchi video fayl yoki video papkasini berganida (.mp4, .mov, .mkv, .webm, .avi, .m4v va h.k.) shu skilldan foydalaning, hatto u hech narsa so'ramagan yoki faqat fayl yo'lini yozgan bo'lsa ham. "Montaj qil", "videoni kes", "videolarni ula", "reels qil", "jim joylarni olib tashla", "subtitr qo'y", "sarlavha qo'sh", "edit this video", "cut the video", "смонтируй видео" kabi so'rovlarda ham ishlating. Bitta buyruq jimlikni kesadi, bo'laklarni ulaydi, ovozni tekislaydi, Whisper bilan avtomatik subtitr qo'yadi, formatni tanlaydi va tayyor mp4 chiqaradi.
 ---
 
 # Victus — avtomatik video montaj
@@ -30,8 +30,18 @@ Foydalanuvchi aniq aytgan narsalarnigina bayroq qilib qo'shing, qolganini skript
 | sarlavha matni berdi | `--title "matn"` |
 | .srt yoki .ass subtitr fayli berdi | `--subs fayl.srt` |
 | pauzalarni kesma | `--no-silence` |
+| subtitr kerak emas | `--no-subs` |
+| nutq tilini aytdi (o'zbekcha, ruscha...) | `--lang uz`, `--lang ru` |
 
 Skript tugagach, uning qisqa xulosasini foydalanuvchiga o'z so'zingiz bilan yetkazing: natija fayli qayerda, davomiyligi, nima kesilgani. `DIQQAT` qatori bo'lsa, uni albatta ayting, chunki bu so'ralgan narsa bajarilmaganini bildiradi.
+
+## Avtomatik subtitr
+
+Videoda ovoz bo'lsa, skript nutqni Whisper (`faster-whisper`) bilan matnga aylantiradi, subtitrni videoga yozadi va `.srt` faylni natija yonida qoldiradi. Vaqtlar jimlik kesilgandan keyingi videoga moslab hisoblanadi, shuning uchun alohida sinxronlash kerak emas.
+
+Tilni Whisper o'zi aniqlaydi. Foydalanuvchi tilni aytgan bo'lsa yoki xulosada noto'g'ri til chiqsa, `--lang` bilan qayta ishga tushiring: qisqa yoki shovqinli yozuvda avtomatik aniqlash adashadi. Matnda xato ko'p bo'lsa, kattaroq modelni taklif qiling (`config set whisper_model medium`); u aniqroq, lekin sekinroq. O'zbek tilida Whisper rus va ingliz tiliga qaraganda ko'proq xato qiladi, buni foydalanuvchiga oldindan ayting va `.srt` faylni tuzatib, `--subs` bilan qayta chiqarish mumkinligini eslating.
+
+`faster-whisper` o'rnatilmagan yoki model yuklanmagan bo'lsa, video subtitrsiz chiqadi va `DIQQAT` qatori sababini aytadi.
 
 ## Besh modul
 
@@ -73,6 +83,9 @@ Standartni o'zingizcha o'zgartirmang. Bitta videoga tegishli istak keyingi hamma
 | `silence_pad` | `0.15` | gap chetida qoldiriladigan nafas; gap uzilib qolsa oshiring |
 | `normalize_audio` | `true` | ovoz balandligini tekislash (-16 LUFS) |
 | `title_seconds` | `3` | sarlavha ekranda turadigan vaqt |
+| `auto_subs` | `true` | Whisper bilan avtomatik subtitr |
+| `whisper_model` | `small` | `tiny`, `base`, `small`, `medium`, `large-v3`; kattasi aniqroq va sekinroq |
+| `subs_lang` | `auto` | nutq tili: `auto` yoki `uz`, `ru`, `en` kabi kod |
 | `crf` | `20` | sifat; kichikroq son yuqori sifat va katta fayl |
 | `out_dir` | `victus-out` | natija papkasi |
 
@@ -80,4 +93,4 @@ Boshqa buyruqlar: `history` oxirgi montajlarni, `review` yig'ilgan kuzatuvlarni 
 
 ## Chegaralar
 
-Skript jimlikka qarab kesadi, mazmunga qarab emas. "Kirish qismini olib tashla" yoki "eng qiziq joyini ajrat" kabi mazmunli so'rovlarda avval vaqt oralig'ini aniqlang (foydalanuvchidan so'rang yoki subtitrdan toping), bo'lakni `ffmpeg -ss ... -to ...` bilan ajrating, keyin shu bo'lakni `run` ga bering. Subtitr matnini skript o'zi yaratmaydi, tayyor `.srt` kerak. Musiqa qo'shish, effektlar va ijtimoiy tarmoqqa yuklash bu skillga kirmaydi.
+Skript jimlikka qarab kesadi, mazmunga qarab emas. "Kirish qismini olib tashla" yoki "eng qiziq joyini ajrat" kabi mazmunli so'rovlarda avval vaqt oralig'ini aniqlang (foydalanuvchidan so'rang yoki subtitrdan toping), bo'lakni `ffmpeg -ss ... -to ...` bilan ajrating, keyin shu bo'lakni `run` ga bering. Musiqa qo'shish, effektlar va ijtimoiy tarmoqqa yuklash bu skillga kirmaydi.
